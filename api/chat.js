@@ -1,6 +1,19 @@
 import OpenAI from 'openai';
+import { generateExtractiveAnswer } from '../src/utils/localChat.js';
 
-const CHAT_MODEL = 'gpt-4o-mini';
+const DEFAULT_CHAT_MODEL = 'gpt-6-luna';
+
+function getChatModel() {
+  return (process.env.OPENAI_CHAT_MODEL || DEFAULT_CHAT_MODEL).trim();
+}
+
+function getChatProvider() {
+  const provider = (process.env.CHAT_PROVIDER || 'auto').trim().toLowerCase();
+  if (provider === 'local' || provider === 'openai' || provider === 'auto') {
+    return provider;
+  }
+  return 'auto';
+}
 
 function getOpenAIClient() {
   const apiKey = process.env.OPENAI_API_KEY?.trim();
@@ -14,6 +27,56 @@ function getOpenAIClient() {
   return new OpenAI({ apiKey });
 }
 
+function isChatModelUnavailableError(error) {
+  const message = error?.error?.message || error?.message || '';
+  return (
+    /deprecated/i.test(message) ||
+    /does not have access to model/i.test(message) ||
+    /does not exist or you do not have access/i.test(message) ||
+    /model_not_found/i.test(message) ||
+    error?.status === 403 ||
+    error?.status === 404
+  );
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function createChatCompletionWithRetry(openai, completionParams, { retries = 3 } = {}) {
+  let lastError;
+  for (let attempt = 1; attempt <= retries; attempt += 1) {
+    try {
+      return await openai.chat.completions.create(completionParams);
+    } catch (error) {
+      lastError = error;
+      const retryable = isChatModelUnavailableError(error) || error?.status === 429;
+      if (!retryable || attempt === retries) {
+        throw error;
+      }
+      const waitMs = 500 * attempt;
+      console.warn(
+        `[api/chat] 시도 ${attempt}/${retries} 실패 → ${waitMs}ms 후 재시도:`,
+        error?.error?.message || error.message
+      );
+      await sleep(waitMs);
+    }
+  }
+  throw lastError;
+}
+
+function buildLocalResponse(question, contexts, startTime, notice) {
+  const local = generateExtractiveAnswer(question, contexts);
+  return {
+    model: local.model,
+    provider: local.provider,
+    answer: local.answer,
+    usage: null,
+    durationMs: Date.now() - startTime,
+    notice: notice || local.notice,
+  };
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     res.setHeader('Allow', ['POST']);
@@ -25,9 +88,15 @@ export default async function handler(req, res) {
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {};
     const question = String(body.question ?? '').trim();
     const contexts = Array.isArray(body.contexts) ? body.contexts : [];
+    const model = getChatModel();
+    const provider = getChatProvider();
 
     if (!question) {
       return res.status(400).json({ error: '질문(question)을 입력해주세요.' });
+    }
+
+    if (provider === 'local') {
+      return res.status(200).json(buildLocalResponse(question, contexts, startTime));
     }
 
     const formattedContext =
@@ -52,25 +121,53 @@ ${formattedContext}
 
 사용자 질문: ${question}`;
 
-    const openai = getOpenAIClient();
-    const response = await openai.chat.completions.create({
-      model: CHAT_MODEL,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
-      ],
-      temperature: 0.3,
-    });
+    try {
+      const openai = getOpenAIClient();
+      // gpt-5/gpt-6/o-series: temperature 커스텀 불가, max_completion_tokens 필수
+      const isModernModel = /^gpt-[56]/i.test(model) || /^o[0-9]/i.test(model) || /luna/i.test(model);
+      const completionParams = {
+        model,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+      };
+      if (isModernModel) {
+        completionParams.max_completion_tokens = 1200;
+      } else {
+        completionParams.temperature = 0.3;
+        completionParams.max_tokens = 1200;
+      }
 
-    const answer = response.choices[0]?.message?.content?.trim() || '';
-    const durationMs = Date.now() - startTime;
+      const response = await createChatCompletionWithRetry(openai, completionParams, {
+        retries: 5,
+      });
+      const answer = response.choices[0]?.message?.content?.trim() || '';
 
-    return res.status(200).json({
-      model: response.model || CHAT_MODEL,
-      answer,
-      usage: response.usage || null,
-      durationMs,
-    });
+      return res.status(200).json({
+        model: response.model || model,
+        provider: 'openai',
+        answer,
+        usage: response.usage || null,
+        durationMs: Date.now() - startTime,
+      });
+    } catch (error) {
+      if (provider === 'auto' && isChatModelUnavailableError(error)) {
+        console.warn(
+          '[api/chat] OpenAI 채팅 모델 접근 불가 → 로컬 추출형 답변으로 폴백:',
+          error?.error?.message || error.message
+        );
+        return res.status(200).json(
+          buildLocalResponse(
+            question,
+            contexts,
+            startTime,
+            `OpenAI 채팅 모델(${model}) 사용 불가: ${error?.error?.message || error.message}`
+          )
+        );
+      }
+      throw error;
+    }
   } catch (error) {
     console.error('[api/chat] 답변 생성 오류:', error);
     const status = error?.statusCode || error?.status || 500;

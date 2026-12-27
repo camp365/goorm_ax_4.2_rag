@@ -53,7 +53,9 @@ export default function EmbeddingStep({
       const nextVectorStore = [];
       let totalTokens = 0;
       let modelName = 'text-embedding-3-small';
+      let providerName = 'openai';
       let dimensions = 0;
+      let providerNotice = '';
 
       for (let i = 0; i < chunks.length; i += BATCH_SIZE) {
         const batchChunks = chunks.slice(i, i + BATCH_SIZE);
@@ -61,8 +63,10 @@ export default function EmbeddingStep({
 
         const result = await requestEmbeddings(batchTexts);
         modelName = result.model || modelName;
+        providerName = result.provider || providerName;
         dimensions = result.dimensions || dimensions;
         totalTokens += result.usage?.total_tokens || 0;
+        if (result.notice) providerNotice = result.notice;
 
         batchChunks.forEach((chunk, idx) => {
           nextVectorStore.push({
@@ -86,6 +90,8 @@ export default function EmbeddingStep({
       const durationMs = Date.now() - startedAt;
       const meta = {
         model: modelName,
+        provider: providerName,
+        notice: providerNotice,
         dimensions,
         totalTokens,
         durationMs,
@@ -96,10 +102,21 @@ export default function EmbeddingStep({
       onEmbeddingComplete(nextVectorStore, meta);
       onAddLog?.({
         step: 3,
-        level: 'success',
-        title: '인메모리 벡터 저장 완료',
-        detail: `${nextVectorStore.length}개 벡터 (${dimensions}차원) · ${totalTokens} tokens · ${durationMs}ms · 메모리 약 ${estimateVectorStoreMemoryKB(nextVectorStore)} KB`,
+        level: providerName === 'local' ? 'warn' : 'success',
+        title:
+          providerName === 'local'
+            ? '로컬 임베딩으로 인메모리 저장 완료'
+            : '인메모리 벡터 저장 완료',
+        detail: `${nextVectorStore.length}개 벡터 (${dimensions}차원, ${modelName}) · ${totalTokens} tokens · ${durationMs}ms · 메모리 약 ${estimateVectorStoreMemoryKB(nextVectorStore)} KB`,
       });
+      if (providerNotice) {
+        onAddLog?.({
+          step: 3,
+          level: 'warn',
+          title: '임베딩 공급자 안내',
+          detail: providerNotice,
+        });
+      }
     } catch (error) {
       const msg = error.message || '임베딩 생성 중 오류가 발생했습니다.';
       setErrorMessage(msg);
@@ -129,8 +146,7 @@ export default function EmbeddingStep({
             3단계: Embedding & 인메모리 벡터 저장
           </h2>
           <p className="text-sm text-slate-600 mt-0.5">
-            백엔드 프록시(<code className="text-xs bg-white px-1.5 py-0.5 rounded border border-indigo-200 font-mono">POST /api/embeddings</code>)를 통해 각 청크를 OpenAI{' '}
-            <code className="text-xs bg-white px-1.5 py-0.5 rounded border border-indigo-200 font-mono">text-embedding-3-small</code> 벡터로 변환하고 메모리(In-Memory) 벡터 스토어에 저장합니다.
+            백엔드 프록시(<code className="text-xs bg-white px-1.5 py-0.5 rounded border border-indigo-200 font-mono">POST /api/embeddings</code>)를 통해 각 청크를 벡터로 변환하고 메모리(In-Memory) 벡터 스토어에 저장합니다. OpenAI 임베딩 모델 접근이 없으면 로컬 해시 임베딩으로 자동 폴백합니다.
           </p>
         </div>
       </div>
@@ -170,8 +186,8 @@ export default function EmbeddingStep({
               메모리 벡터 저장소 생성
             </h3>
             <p className="text-xs text-slate-500">
-              대상 청크: <strong className="text-slate-800">{chunks.length}개</strong> · 모델:{' '}
-              <strong className="text-slate-800">text-embedding-3-small (1536차원)</strong> · 저장 위치:{' '}
+              대상 청크: <strong className="text-slate-800">{chunks.length}개</strong> · 선호 모델:{' '}
+              <strong className="text-slate-800">text-embedding-3-small (자동 폴백 지원)</strong> · 저장 위치:{' '}
               <strong className="text-slate-800">클라이언트 메모리(In-Memory)</strong>
             </p>
           </div>
@@ -237,9 +253,9 @@ export default function EmbeddingStep({
               </p>
             </div>
             <div className="bg-white p-3.5 rounded-xl border border-slate-200">
-              <p className="text-xs text-slate-500">벡터 차원 수</p>
-              <p className="text-xl font-extrabold text-slate-800 mt-0.5">
-                {embeddingMeta?.dimensions || 1536}D
+              <p className="text-xs text-slate-500">모델 / 차원</p>
+              <p className="text-sm font-extrabold text-slate-800 mt-1">
+                {embeddingMeta?.model || 'embedding'} · {embeddingMeta?.dimensions || '-'}D
               </p>
             </div>
             <div className="bg-white p-3.5 rounded-xl border border-slate-200">

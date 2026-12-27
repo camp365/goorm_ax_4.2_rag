@@ -90,6 +90,8 @@ export default function RetrievalStep({
         question: queryText,
         answer: chatRes.answer,
         model: chatRes.model,
+        provider: chatRes.provider || 'openai',
+        notice: chatRes.notice || '',
         usage: chatRes.usage,
         chatDurationMs: chatRes.durationMs,
         embedDurationMs: embedRes.durationMs,
@@ -103,10 +105,21 @@ export default function RetrievalStep({
       onRetrievalComplete(finalResult);
       onAddLog?.({
         step: 4,
-        level: 'success',
-        title: 'GPT 답변 생성 완료',
+        level: chatRes.provider === 'local' ? 'warn' : 'success',
+        title:
+          chatRes.provider === 'local'
+            ? '로컬 추출형 답변 생성 완료'
+            : 'GPT 답변 생성 완료',
         detail: `${chatRes.model} · ${chatRes.usage?.total_tokens || 0} tokens · 총 ${totalDurationMs}ms`,
       });
+      if (chatRes.notice) {
+        onAddLog?.({
+          step: 4,
+          level: 'warn',
+          title: '채팅 공급자 안내',
+          detail: chatRes.notice,
+        });
+      }
     } catch (error) {
       const msg = error.message || '검색 및 답변 생성 중 오류가 발생했습니다.';
       setErrorMessage(msg);
@@ -281,6 +294,12 @@ export default function RetrievalStep({
                 <span>{retrievalResult.totalDurationMs}ms</span>
               </div>
             </div>
+
+            {retrievalResult.notice && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs">
+                {retrievalResult.notice}
+              </div>
+            )}
 
             <div className="text-sm text-slate-800 leading-relaxed whitespace-pre-wrap">
               {retrievalResult.answer}

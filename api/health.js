@@ -6,12 +6,24 @@ export default function handler(req, res) {
 
   const apiKey = process.env.OPENAI_API_KEY?.trim();
   const isConfigured = Boolean(apiKey && apiKey !== 'your_openai_api_key_here');
+  const embeddingProvider = (process.env.EMBEDDING_PROVIDER || 'auto').trim().toLowerCase();
+  const chatProvider = (process.env.CHAT_PROVIDER || 'auto').trim().toLowerCase();
+  const embeddingModel =
+    embeddingProvider === 'local'
+      ? 'local-hash-v1'
+      : (process.env.OPENAI_EMBEDDING_MODEL || 'text-embedding-3-small').trim();
+  const chatModel =
+    chatProvider === 'local'
+      ? 'local-extractive-v1'
+      : (process.env.OPENAI_CHAT_MODEL || 'gpt-6-luna').trim();
 
   return res.status(200).json({
     status: 'ok',
     apiKeyConfigured: isConfigured,
-    embeddingModel: 'text-embedding-3-small',
-    chatModel: 'gpt-4o-mini',
+    embeddingProvider,
+    embeddingModel,
+    chatProvider,
+    chatModel,
     timestamp: new Date().toISOString(),
   });
 }
